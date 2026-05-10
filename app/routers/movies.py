@@ -2,11 +2,14 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from bson import ObjectId
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from motor.motor_asyncio import AsyncIOMotorDatabase
+from slowapi import Limiter
+from slowapi.util import get_remote_address
 
 from app.database import get_database
 from app.dependencies.auth import get_current_user, user_to_response
+from app.exceptions import MovieAlreadyInBucket
 from app.routers.rooms import ensure_room_member, get_room_or_404
 from app.schemas.movie import (
     AddMovieRequest,
@@ -31,9 +34,11 @@ from app.services.review_service import (
     get_user_reviews,
     update_review,
 )
+from app.utils.pagination import PaginatedResponse, PaginationParams
 
 
 router = APIRouter(tags=["movies"])
+limiter = Limiter(key_func=get_remote_address)
 
 
 def parse_movie_id(movie_id: str) -> ObjectId:
@@ -113,7 +118,11 @@ async def movie_to_response(
 
 
 @router.get("/movies/search", response_model=list[MovieSearchResult])
-async def search_movies(q: str = Query(..., min_length=1)) -> list[MovieSearchResult]:
+@limiter.limit("30/minute")
+async def search_movies(
+    request: Request,
+    q: str = Query(..., min_length=1),
+) -> list[MovieSearchResult]:
     return await tmdb_service.search_movies(q)
 
 
@@ -134,10 +143,7 @@ async def add_movie_to_room(
         {"room_id": room_id, "tmdb_id": add_movie.tmdb_id}
     )
     if existing_movie is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Movie is already in this room bucket",
-        )
+        raise MovieAlreadyInBucket()
 
     movie_details = await tmdb_service.get_movie_details(add_movie.tmdb_id)
     movie_doc = {
@@ -163,21 +169,43 @@ async def add_movie_to_room(
     return await movie_to_response(db, movie_doc)
 
 
-@router.get("/rooms/{room_id}/movies", response_model=list[MovieResponse])
+@router.get("/rooms/{room_id}/movies")
 async def list_room_movies(
     room_id: str,
     status_filter: Optional[MovieStatus] = Query(default=None, alias="status"),
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=100),
     current_user: UserResponse = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
-) -> list[MovieResponse]:
+) -> PaginatedResponse:
     await get_room_for_member(db, room_id, current_user.id)
 
     query = {"room_id": room_id}
     if status_filter:
         query["status"] = status_filter
 
-    movies = await db.room_movies.find(query).sort("added_at", -1).to_list(length=None)
-    return [await movie_to_response(db, movie) for movie in movies]
+    pagination = PaginationParams(page=page, limit=limit)
+
+    # Get total count
+    total = await db.room_movies.count_documents(query)
+
+    # Get paginated results
+    movies = (
+        await db.room_movies.find(query)
+        .sort("added_at", -1)
+        .skip(pagination.skip)
+        .limit(pagination.limit)
+        .to_list(length=None)
+    )
+
+    movie_responses = [await movie_to_response(db, movie) for movie in movies]
+
+    return PaginatedResponse(
+        data=movie_responses,
+        total=total,
+        page=page,
+        limit=limit,
+    )
 
 
 @router.get("/rooms/{room_id}/movies/{movie_id}", response_model=MovieResponse)
@@ -415,12 +443,49 @@ async def delete_review_endpoint(
 
 @router.get("/users/me/reviews")
 async def get_user_reviews_endpoint(
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=100),
     current_user: UserResponse = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
-) -> list[dict]:
+) -> PaginatedResponse:
     """Get all reviews written by current user across all rooms."""
-    reviews = await get_user_reviews(current_user.id)
-    return reviews
+    pagination = PaginationParams(page=page, limit=limit)
+
+    # Get total count
+    total = await db.reviews.count_documents({"user_id": current_user.id})
+
+    # Get paginated results
+    reviews = (
+        await db.reviews.find({"user_id": current_user.id})
+        .sort("created_at", -1)
+        .skip(pagination.skip)
+        .limit(pagination.limit)
+        .to_list(length=None)
+    )
+
+    # Enrich reviews with movie info
+    for review in reviews:
+        movie_info = await db.room_movies.find_one(
+            {"_id": ObjectId(review["room_movie_id"])}
+        )
+        if movie_info:
+            review["movie_title"] = movie_info.get("title")
+            review["movie_poster"] = movie_info.get("poster_path")
+
+        user = await db.users.find_one({"_id": ObjectId(review["user_id"])})
+        if user:
+            review["user"] = {
+                "user_id": str(user["_id"]),
+                "username": user.get("username"),
+                "avatar_url": user.get("avatar_url"),
+            }
+
+    return PaginatedResponse(
+        data=reviews,
+        total=total,
+        page=page,
+        limit=limit,
+    )
 
 
 @router.get("/mood-tags")

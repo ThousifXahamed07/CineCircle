@@ -190,8 +190,11 @@ class MovieAPIEndpointsTest(unittest.TestCase):
                 headers=headers,
             )
             self.assertEqual(list_response.status_code, 200, list_response.text)
+            response_data = list_response.json()
+            # Handle paginated response
+            movies = response_data.get("data", response_data) if isinstance(response_data, dict) else response_data
             self.assertEqual(
-                [movie["id"] for movie in list_response.json()],
+                [movie["id"] for movie in movies],
                 [added_movie["id"]],
             )
 

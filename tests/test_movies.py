@@ -113,7 +113,8 @@ class MovieBucketFeatureTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(movie.intent_tags, ["mind_bending", "cult_classic"])
         self.assertIsNone(movie.watched_at)
 
-        with self.assertRaises(HTTPException) as duplicate:
+        from app.exceptions import MovieAlreadyInBucket
+        with self.assertRaises(MovieAlreadyInBucket) as duplicate:
             with patch(
                 "app.routers.movies.tmdb_service.get_movie_details",
                 new=AsyncMock(return_value=self.fake_movie_details()),
@@ -124,18 +125,22 @@ class MovieBucketFeatureTest(unittest.IsolatedAsyncioTestCase):
                     self.friend,
                     self.db,
                 )
-        self.assertEqual(duplicate.exception.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(duplicate.exception.status_code, 409)
 
-        planned_movies = await list_room_movies(
+        planned_movies_response = await list_room_movies(
             self.room.id,
             "planned",
-            self.friend,
-            self.db,
+            page=1,
+            limit=20,
+            current_user=self.friend,
+            db=self.db,
         )
+        # Extract data from paginated response (PaginatedResponse is a Pydantic model)
+        planned_movies = planned_movies_response.data if hasattr(planned_movies_response, 'data') else planned_movies_response
         self.assertEqual([listed_movie.id for listed_movie in planned_movies], [movie.id])
 
         with self.assertRaises(HTTPException) as forbidden_list:
-            await list_room_movies(self.room.id, None, self.outsider, self.db)
+            await list_room_movies(self.room.id, None, page=1, limit=20, current_user=self.outsider, db=self.db)
         self.assertEqual(forbidden_list.exception.status_code, status.HTTP_403_FORBIDDEN)
 
         updated_movie = await update_movie_status(

@@ -2,18 +2,22 @@ from datetime import datetime, timezone
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo.errors import DuplicateKeyError
+from slowapi import Limiter
+from slowapi.util import get_remote_address
 
 from app.config import settings
 from app.database import get_database
 from app.dependencies.auth import get_current_user
+from app.exceptions import DuplicateEmail, InvalidCredentials
 from app.schemas.user import GoogleToken, Token, UserCreate, UserLogin, UserResponse
 from app.services.auth_service import create_access_token, hash_password, verify_password
 
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+limiter = Limiter(key_func=get_remote_address)
 
 
 def create_user_token(user: dict) -> Token:
@@ -59,10 +63,7 @@ async def register(
 ) -> Token:
     existing_user = await db.users.find_one({"email": user_create.email})
     if existing_user is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Email is already registered",
-        )
+        raise DuplicateEmail()
 
     now = datetime.now(timezone.utc)
     user_doc = {
@@ -77,40 +78,30 @@ async def register(
 
     try:
         result = await db.users.insert_one(user_doc)
-    except DuplicateKeyError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Email is already registered",
-        ) from exc
+    except DuplicateKeyError:
+        raise DuplicateEmail()
 
     user_doc["_id"] = result.inserted_id
     return create_user_token(user_doc)
 
 
 @router.post("/login", response_model=Token)
+@limiter.limit("5/minute")
 async def login(
+    request: Request,
     credentials: UserLogin,
     db: AsyncIOMotorDatabase = Depends(get_database),
 ) -> Token:
     user = await db.users.find_one({"email": credentials.email})
     if user is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password",
-        )
+        raise InvalidCredentials()
 
     hashed_password = user.get("hashed_password")
     if hashed_password is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="This account uses Google sign-in",
-        )
+        raise InvalidCredentials("This account uses Google sign-in")
 
     if not verify_password(credentials.password, hashed_password):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password",
-        )
+        raise InvalidCredentials()
 
     return create_user_token(user)
 

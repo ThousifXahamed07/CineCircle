@@ -22,6 +22,22 @@ class ReviewCreate(BaseModel):
             raise ValueError("Rating must be in increments of 0.5")
         return v
 
+    @field_validator("review_text")
+    @classmethod
+    def validate_review_text(cls, v: Optional[str]) -> Optional[str]:
+        """Strip and sanitize review text."""
+        if v:
+            return v.strip()
+        return v
+
+    @field_validator("favorite_scene")
+    @classmethod
+    def validate_favorite_scene(cls, v: Optional[str]) -> Optional[str]:
+        """Strip favorite scene."""
+        if v:
+            return v.strip()
+        return v
+
     @field_validator("mood_tags")
     @classmethod
     def validate_mood_tags(cls, v: list[str]) -> list[str]:
