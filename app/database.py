@@ -1,14 +1,6 @@
-import asyncio
-import types
 from typing import Optional
 
 import certifi
-
-
-# Motor 2.x is the compatible async driver line for PyMongo 3.12, but it still
-# imports asyncio.coroutine, which Python 3.14 removed.
-if not hasattr(asyncio, "coroutine"):
-    asyncio.coroutine = types.coroutine
 
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase
 
@@ -47,6 +39,9 @@ async def create_indexes() -> None:
     db = await get_database()
     await db.users.create_index("email", unique=True)
     await db.rooms.create_index("members")
+    await db.rooms.create_index("invite_code", unique=True)
+    await db.room_movies.create_index([("room_id", 1), ("tmdb_id", 1)], unique=True)
+    await db.room_movies.create_index([("room_id", 1), ("status", 1)])
 
 
 async def get_database() -> AsyncIOMotorDatabase:

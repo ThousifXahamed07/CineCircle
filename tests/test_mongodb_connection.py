@@ -44,8 +44,12 @@ class MongoDBConnectionTest(unittest.IsolatedAsyncioTestCase):
 
             users_indexes = await db.users.index_information()
             rooms_indexes = await db.rooms.index_information()
+            room_movies_indexes = await db.room_movies.index_information()
             self.assertIn("email_1", users_indexes)
             self.assertIn("members_1", rooms_indexes)
+            self.assertIn("invite_code_1", rooms_indexes)
+            self.assertIn("room_id_1_tmdb_id_1", room_movies_indexes)
+            self.assertIn("room_id_1_status_1", room_movies_indexes)
         finally:
             await db.users.delete_one({"_id": result.inserted_id})
 

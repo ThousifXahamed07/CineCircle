@@ -8,6 +8,7 @@ class Settings(BaseSettings):
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 10080
     TMDB_API_KEY: str
+    TMDB_ACCESS_TOKEN: str = ""
     GOOGLE_CLIENT_ID: str
     GOOGLE_CLIENT_SECRET: str
 
