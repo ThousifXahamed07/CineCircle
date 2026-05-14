@@ -55,8 +55,22 @@ async def get_room_for_member(
     room_id: str,
     user_id: str,
 ) -> dict:
-    room = await get_room_or_404(db, room_id)
-    ensure_room_member(room, user_id)
+    try:
+        room = await get_room_or_404(db, room_id)
+    except HTTPException as e:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Room not found: {room_id}",
+        ) from e
+    
+    try:
+        ensure_room_member(room, user_id)
+    except HTTPException as e:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not a member of this room",
+        ) from e
+    
     return room
 
 

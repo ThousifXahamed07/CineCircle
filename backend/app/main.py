@@ -2,6 +2,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -27,17 +28,17 @@ async def validate_tmdb_api() -> None:
     """Validate TMDB API key on startup."""
     try:
         # Test TMDB API by fetching configuration
-        async with tmdb_service.session as session:
-            async with session.get(
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            response = await client.get(
                 f"https://api.themoviedb.org/3/configuration?api_key={settings.TMDB_API_KEY}"
-            ) as response:
-                if response.status != 200:
-                    logger.warning("❌ TMDB API key validation failed")
-                    startup_errors.append(
-                        "TMDB API key is invalid or TMDB service is unreachable"
-                    )
-                else:
-                    logger.info("✅ TMDB API key validated successfully")
+            )
+            if response.status_code != 200:
+                logger.warning("❌ TMDB API key validation failed")
+                startup_errors.append(
+                    "TMDB API key is invalid or TMDB service is unreachable"
+                )
+            else:
+                logger.info("✅ TMDB API key validated successfully")
     except Exception as e:
         logger.warning(f"⚠️ TMDB API validation error: {str(e)}")
         startup_errors.append(f"TMDB validation failed: {str(e)}")

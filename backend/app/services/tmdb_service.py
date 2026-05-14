@@ -48,11 +48,22 @@ async def tmdb_get(path: str, params: Optional[dict[str, Any]] = None) -> dict[s
     try:
         async with httpx.AsyncClient(base_url=TMDB_BASE_URL, timeout=20.0) as client:
             response = await client.get(path, params=request_params, headers=headers)
+    except httpx.TimeoutException:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="TMDB API request timed out",
+        )
     except httpx.RequestError as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="TMDB request failed",
+            detail=f"TMDB request failed: {str(exc)}",
         ) from exc
+
+    if response.status_code == status.HTTP_401_UNAUTHORIZED:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="TMDB API key or token is invalid",
+        )
 
     if response.status_code == status.HTTP_404_NOT_FOUND:
         raise HTTPException(
@@ -61,9 +72,14 @@ async def tmdb_get(path: str, params: Optional[dict[str, Any]] = None) -> dict[s
         )
 
     if response.status_code >= 400:
+        try:
+            error_detail = response.json().get("status_message", "TMDB request failed")
+        except Exception:
+            error_detail = f"TMDB request failed with status {response.status_code}"
+        
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="TMDB request failed",
+            detail=error_detail,
         )
 
     return response.json()
@@ -94,8 +110,23 @@ async def search_movies(query: str) -> list[MovieSearchResult]:
 
     data = await tmdb_get("/search/movie", {"query": query})
     results = []
-    for movie in data.get("results", []):
-        details = await get_movie_details(movie["id"])
-        results.append(MovieSearchResult(**details.model_dump()))
+    
+    # Create search results from the search response without making additional API calls
+    for movie in data.get("results", [])[:10]:  # Limit to first 10 results
+        try:
+            result = MovieSearchResult(
+                tmdb_id=movie["id"],
+                title=movie.get("title") or movie.get("name") or "Untitled",
+                year=parse_year(movie.get("release_date")),
+                poster_url=build_poster_url(movie.get("poster_path")),
+                overview=movie.get("overview") or "",
+                genres=[],  # Genres not available in search results
+                vote_average=float(movie.get("vote_average") or 0),
+                runtime=None,  # Runtime not available in search results
+                original_language=movie.get("original_language"),
+            )
+            results.append(result)
+        except Exception as e:
+            continue  # Skip movies that have issues
 
     return results
